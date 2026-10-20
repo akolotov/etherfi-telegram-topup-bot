@@ -24,17 +24,30 @@
   async function request(path, options = {}) {
     const response = await fetch(`${base}/api/${path}`, { ...options, headers: { ...auth, ...(options.headers || {}) } });
     const body = await response.json();
-    if (!response.ok) throw new Error(body.error || "Request failed");
+    if (!response.ok) {
+      const error = new Error(body.error || "Request failed");
+      error.code = body.code;
+      throw error;
+    }
     return body;
+  }
+  function showPending(message) {
+    el("form").hidden = true;
+    el("loading").hidden = false;
+    el("loading").textContent = message;
+    el("check-status").hidden = false;
   }
   async function load() {
     tg?.ready(); tg?.expand();
+    el("loading").hidden = false;
+    el("loading").textContent = "Refreshing balances…";
     try {
       const data = await request("context");
       maximum = Number(data.maximum_amount);
       el("target-balance").textContent = format(data.target_balance);
       el("safe-balance").textContent = format(data.safe_balance);
       el("limit").textContent = `Maximum top up: ${format(data.maximum_amount)} USDC`;
+      el("presets").replaceChildren();
       data.preset_amounts.forEach(value => {
         const button = document.createElement("button");
         button.type = "button"; button.textContent = `${format(value)} USDC`;
@@ -42,8 +55,13 @@
         button.addEventListener("click", () => choose(value, button));
         el("presets").appendChild(button);
       });
+      validate();
+      el("check-status").hidden = true;
       el("loading").hidden = true; el("form").hidden = false;
-    } catch (error) { el("loading").textContent = error.message; }
+    } catch (error) {
+      if (error.code === "safe_tx_pending") showPending(error.message);
+      else el("loading").textContent = error.message;
+    }
   }
   el("amount").addEventListener("input", () => { document.querySelectorAll(".presets button").forEach(item => item.classList.remove("selected")); validate(); });
   el("continue").addEventListener("click", async () => {
@@ -52,7 +70,28 @@
     try {
       await request("prepare", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ amount: el("amount").value.replace(",", ".") }) });
       tg?.HapticFeedback?.notificationOccurred("success"); tg?.close();
-    } catch (error) { validate(); el("error").textContent = error.message; }
+    } catch (error) {
+      validate();
+      if (error.code === "safe_tx_pending") showPending(error.message);
+      else el("error").textContent = error.message;
+    }
+  });
+  el("check-status").addEventListener("click", async () => {
+    const button = el("check-status");
+    if (button.disabled) return;
+    button.disabled = true;
+    button.textContent = "Checking…";
+    try {
+      const data = await request("refresh-status", { method: "POST" });
+      if (data.pending) showPending("The Safe transaction is still pending.");
+      else await load();
+    } catch (error) {
+      showPending(error.code === "safe_status_unavailable"
+        ? "Could not check the transaction status. Try again." : error.message);
+    } finally {
+      button.disabled = false;
+      button.textContent = "Check status";
+    }
   });
   load();
 })();

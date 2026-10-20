@@ -44,6 +44,14 @@ class ManualTopUpError(RuntimeError):
     """A manual top-up request cannot be prepared or confirmed."""
 
 
+class PendingSafeTransactionError(ManualTopUpError):
+    """An automatic Safe proposal still blocks manual top-up."""
+
+
+class SafeStatusRefreshError(ManualTopUpError):
+    """A requested Safe status refresh could not be completed."""
+
+
 @dataclass(frozen=True)
 class ManualTopUpConfig:
     preset_amounts: tuple[Decimal, ...]
