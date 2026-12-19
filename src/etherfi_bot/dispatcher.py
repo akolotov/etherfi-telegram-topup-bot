@@ -74,6 +74,12 @@ class BotDispatcher:
             return None
         return await self._telegram.send_manual_top_up_launcher(user)
 
+    async def refresh_safe_tx_status(self, telegram_user_id: int) -> bool | None:
+        user = self._configured_user(telegram_user_id)
+        if user is None or user.manual_top_up is None:
+            return None
+        return await self.fsm.refresh_safe_tx_status(user)
+
     async def manual_top_up_context(
         self, telegram_user_id: int
     ) -> ManualTopUpContext | None:

@@ -12,6 +12,8 @@ from etherfi_bot.domain import (
     InsufficientSafeBalanceError,
     ManualTopUpContext,
     ManualTopUpError,
+    PendingSafeTransactionError,
+    SafeStatusRefreshError,
     SafeTxCreateError,
     SafeTxStatusReadError,
     SafeTxStatus,
@@ -268,6 +270,48 @@ class FsmService:
             state = self._states.load(telegram_user_id)
             await self._expire_manual_top_up(state, force=True)
             return state
+
+    async def refresh_safe_tx_status(self, user: UserConfig) -> bool:
+        """Refresh the automatic proposal, returning whether it remains pending."""
+        async with self._user_lock(user.telegram_user_id):
+            state = self._states.load(user.telegram_user_id)
+            self._require_manual_top_up(user, state, allow_pending=True)
+            if state.state is not BotState.SAFE_TX_PENDING:
+                self._log_user_event(
+                    logging.INFO, "safe_tx_status_refresh", user, result="not_pending"
+                )
+                return False
+            safe_tx_id = state.pending_safe_tx_id
+            try:
+                if safe_tx_id is None:
+                    raise SafeTxStatusReadError("Pending Safe transaction ID is missing")
+                status = await self._safe_wallet.get_tx_status(user, safe_tx_id)
+            except SafeTxStatusReadError as error:
+                self._log_user_event(
+                    logging.WARNING, "safe_tx_status_refresh", user,
+                    safe_tx_id=safe_tx_id, result="failed", error=error,
+                )
+                raise SafeStatusRefreshError(
+                    "Could not check the transaction status. Try again."
+                ) from error
+            if status is SafeTxStatus.FINAL:
+                previous_state = state.state
+                self._clear_low_context(state)
+                self._clear_tx_context(state)
+                state.state = BotState.MONITORING
+                self._states.save(state)
+                self._log_user_event(
+                    logging.INFO, "safe_tx_cleared", user,
+                    previous_state=previous_state, state=state.state,
+                    reason="final_status", source="manual_refresh",
+                    safe_tx_id=safe_tx_id, safe_status=status,
+                )
+            pending = state.state is BotState.SAFE_TX_PENDING
+            self._log_user_event(
+                logging.INFO, "safe_tx_status_refresh", user,
+                safe_tx_id=safe_tx_id, result="pending" if pending else "final",
+            )
+            return pending
 
     async def manual_top_up_context(self, user: UserConfig) -> ManualTopUpContext:
         async with self._user_lock(user.telegram_user_id):
@@ -890,7 +934,9 @@ class FsmService:
         )
         await self._telegram.send_safe_tx_created(user, safe_tx_id)
 
-    def _require_manual_top_up(self, user: UserConfig, state: UserState) -> None:
+    def _require_manual_top_up(
+        self, user: UserConfig, state: UserState, *, allow_pending: bool = False
+    ) -> None:
         if user.manual_top_up is None:
             raise ManualTopUpError("Manual top-up is not configured")
         if state.state is BotState.NOT_STARTED:
@@ -898,8 +944,8 @@ class FsmService:
         # SAFE_TX_PENDING is reserved for the automatic low-balance flow. Manual
         # proposals themselves stay in MONITORING and therefore do not hit this
         # guard when the user intentionally creates another Safe proposal.
-        if state.state is BotState.SAFE_TX_PENDING:
-            raise ManualTopUpError("A Safe transaction is already pending")
+        if state.state is BotState.SAFE_TX_PENDING and not allow_pending:
+            raise PendingSafeTransactionError("A Safe transaction is already pending")
         if self._safe_balances is None:
             raise ManualTopUpError("Safe balance provider is unavailable")
 

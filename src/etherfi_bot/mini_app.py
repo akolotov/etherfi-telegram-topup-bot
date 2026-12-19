@@ -14,7 +14,11 @@ from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Route
 from telegram import Update
 
-from etherfi_bot.domain import ManualTopUpError
+from etherfi_bot.domain import (
+    ManualTopUpError,
+    PendingSafeTransactionError,
+    SafeStatusRefreshError,
+)
 
 
 MAX_BODY_BYTES = 16_384
@@ -106,6 +110,16 @@ def create_mini_app(
         except (InitDataError, ManualTopUpError) as error:
             return _error(error)
 
+    async def refresh_status(request: Request) -> Response:
+        try:
+            user_id = _authorize(request, bot_token)
+            pending = await dispatcher.refresh_safe_tx_status(user_id)
+            if pending is None:
+                raise ManualTopUpError("Manual top-up is not available")
+            return _json({"pending": pending})
+        except (InitDataError, ManualTopUpError) as error:
+            return _error(error)
+
     async def prepare(request: Request) -> Response:
         try:
             user_id = _authorize(request, bot_token)
@@ -139,6 +153,7 @@ def create_mini_app(
         Route(f"{mini_path}/app.js", javascript),
         Route(f"{mini_path}/api/context", context, methods=["GET"]),
         Route(f"{mini_path}/api/prepare", prepare, methods=["POST"]),
+        Route(f"{mini_path}/api/refresh-status", refresh_status, methods=["POST"]),
         Route(webhook_path, webhook, methods=["POST"]),
     ]
     return Starlette(routes=routes)
@@ -181,7 +196,12 @@ def _format_decimal(value: Decimal) -> str:
 
 def _error(error: Exception) -> JSONResponse:
     status = 401 if isinstance(error, InitDataError) else 400
-    return _json({"error": str(error)}, status)
+    body = {"error": str(error)}
+    if isinstance(error, PendingSafeTransactionError):
+        body["code"] = "safe_tx_pending"
+    elif isinstance(error, SafeStatusRefreshError):
+        body["code"] = "safe_status_unavailable"
+    return _json(body, status)
 
 
 def _security_headers() -> dict[str, str]:

@@ -48,6 +48,7 @@ class AsyncTestFacade:
         "callback_ignore",
         "callback_ignore_for_24h",
         "manual_top_up_context",
+        "refresh_safe_tx_status",
         "prepare_manual_top_up",
         "callback_manual_top_up_confirm",
         "callback_manual_top_up_cancel",

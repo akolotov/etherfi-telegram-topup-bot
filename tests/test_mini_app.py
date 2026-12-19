@@ -225,3 +225,57 @@ def test_webhook_accepts_valid_update_larger_than_mini_app_body_limit() -> None:
 
     assert response.status_code == 200
     assert [item.update_id for item in queue.items] == [123]
+
+
+@pytest.mark.parametrize("outcome", ["pending", "final", "failure", "unknown"])
+def test_status_refresh_endpoint_with_real_dispatcher(tmp_path, outcome):
+    from etherfi_bot.domain import BotState, SafeTxStatus, UserState
+    from tests.conftest import make_dispatcher
+    from tests.test_manual_top_up import configured_user
+
+    user = configured_user()
+    dispatcher, states, _, _, safe, _, _ = make_dispatcher(tmp_path, [user])
+    states.save(UserState(
+        telegram_user_id=user.telegram_user_id,
+        state=BotState.SAFE_TX_PENDING,
+        pending_safe_tx_id="tx",
+    ))
+    if outcome == "final":
+        safe.statuses["tx"] = SafeTxStatus.FINAL
+    if outcome == "failure":
+        safe.fail_status_for_txs.add("tx")
+    app = create_mini_app(
+        application=SimpleNamespace(bot=object(), update_queue=None),
+        dispatcher=dispatcher, bot_token=BOT_TOKEN,
+        webhook_path="/hooks/test/webhook", webhook_secret_token="secret",
+        mini_app_public_url="https://example.test/apps/bot/topup",
+    )
+    identity = 9999 if outcome == "unknown" else user.telegram_user_id
+    auth = {"Authorization": f"tma {signed_init_data(identity, int(time.time()))}"}
+    with TestClient(app) as client:
+        blocked = client.get("/apps/bot/topup/api/context", headers=auth)
+        if outcome != "unknown":
+            assert blocked.status_code == 400
+            assert blocked.json()["code"] == "safe_tx_pending"
+        unauthenticated = client.post("/apps/bot/topup/api/refresh-status")
+        assert unauthenticated.status_code == 401
+        assert safe.status_checks == []
+        assert client.get("/apps/bot/topup/api/refresh-status", headers=auth).status_code == 405
+        response = client.post(
+            "/apps/bot/topup/api/refresh-status", headers=auth,
+            json={"telegram_user_id": 9999},
+        )
+        assert response.headers["cache-control"] == "no-store"
+        if outcome in {"pending", "final"}:
+            assert response.status_code == 200
+            assert response.json() == {"pending": outcome == "pending"}
+        elif outcome == "failure":
+            assert response.status_code == 400
+            assert response.json()["code"] == "safe_status_unavailable"
+        else:
+            assert response.status_code == 400
+            assert safe.status_checks == []
+        if outcome == "final":
+            assert client.get("/apps/bot/topup/api/context", headers=auth).status_code == 200
+    state = states.load(user.telegram_user_id)
+    assert state.state is (BotState.MONITORING if outcome == "final" else BotState.SAFE_TX_PENDING)

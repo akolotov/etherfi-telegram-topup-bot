@@ -308,3 +308,93 @@ def test_invalid_manual_amounts_are_rejected(harness_factory, amount: str) -> No
     harness.safe_balances.set_balance(harness.user.safe_account, "10000")
     with pytest.raises(ManualTopUpError):
         harness.fsm.prepare_manual_top_up(harness.user, Decimal(amount))
+
+
+def pending_harness(harness_factory):
+    harness = harness_factory(configured_user())
+    harness.fsm.start(harness.user)
+    harness.balances.set_balance(harness.user.target_account, "1")
+    low = harness.fsm.balance_tick(harness.user)
+    state = harness.fsm.callback_top_up(harness.user, low.current_message_id)
+    return harness, state
+
+
+def test_refresh_final_clears_persisted_pending_before_balance_reload(harness_factory):
+    from etherfi_bot.domain import SafeTxStatus
+
+    harness, before = pending_harness(harness_factory)
+    harness.safe.statuses[before.pending_safe_tx_id] = SafeTxStatus.FINAL
+    sent = len(harness.telegram.messages)
+    assert harness.fsm.refresh_safe_tx_status(harness.user) is False
+    after = harness.states.load(harness.user.telegram_user_id)
+    assert after.state is BotState.MONITORING
+    assert after.pending_safe_tx_id is None
+    assert after.tx_reminder_until is None
+    assert after.notification_count == 0
+    assert after.next_tick_at == before.next_tick_at
+    assert after.last_balance_checked_at == before.last_balance_checked_at
+    assert len(harness.telegram.messages) == sent
+    harness.balances.fail_accounts.add(harness.user.target_account)
+    with pytest.raises(ManualTopUpError, match="card balance"):
+        harness.fsm.manual_top_up_context(harness.user)
+    assert harness.states.load(harness.user.telegram_user_id).state is BotState.MONITORING
+
+
+def test_refresh_pending_and_failure_preserve_state_then_allow_retry(harness_factory):
+    from etherfi_bot.domain import SafeStatusRefreshError, SafeTxStatus
+
+    harness, before = pending_harness(harness_factory)
+    assert harness.fsm.refresh_safe_tx_status(harness.user) is True
+    assert harness.states.load(harness.user.telegram_user_id) == before
+    harness.safe.fail_status_for_txs.add(before.pending_safe_tx_id)
+    with pytest.raises(SafeStatusRefreshError):
+        harness.fsm.refresh_safe_tx_status(harness.user)
+    assert harness.states.load(harness.user.telegram_user_id) == before
+    harness.safe.fail_status_for_txs.clear()
+    harness.safe.statuses[before.pending_safe_tx_id] = SafeTxStatus.FINAL
+    assert harness.fsm.refresh_safe_tx_status(harness.user) is False
+    assert harness.fsm.refresh_safe_tx_status(harness.user) is False
+    assert len(harness.safe.status_checks) == 3
+
+
+def test_refresh_missing_tx_id_does_not_unlock(harness_factory):
+    from etherfi_bot.domain import SafeStatusRefreshError
+
+    harness, state = pending_harness(harness_factory)
+    state.pending_safe_tx_id = None
+    harness.states.save(state)
+    with pytest.raises(SafeStatusRefreshError):
+        harness.fsm.refresh_safe_tx_status(harness.user)
+    assert harness.states.load(harness.user.telegram_user_id) == state
+
+
+@pytest.mark.asyncio
+async def test_refresh_serializes_with_background_tick(harness_factory):
+    import asyncio
+    from etherfi_bot.domain import SafeTxStatus
+
+    harness = harness_factory(configured_user())
+    await harness.fsm.start(harness.user)
+    state = harness.states.load(harness.user.telegram_user_id)
+    state.state = BotState.SAFE_TX_PENDING
+    state.pending_safe_tx_id = "pending"
+    harness.states.save(state)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def status(_user, _tx):
+        entered.set()
+        await release.wait()
+        return SafeTxStatus.FINAL
+
+    harness.safe.get_tx_status = status
+    refresh = asyncio.create_task(harness.fsm.refresh_safe_tx_status(harness.user))
+    await entered.wait()
+    tick = asyncio.create_task(harness.fsm.balance_tick(harness.user))
+    await asyncio.sleep(0)
+    assert not tick.done()
+    harness.balances.set_balance(harness.user.target_account, "300")
+    release.set()
+    assert await refresh is False
+    result = await tick
+    assert result.state is BotState.MONITORING
+    assert result.pending_safe_tx_id is None
