@@ -212,7 +212,7 @@ def test_runtime_settings_rejects_missing_or_placeholder_safe_api_key(
         RuntimeSettings.from_env_file(env_path, environ={})
 
 
-def test_runtime_settings_reads_safe_tx_service_base_url(tmp_path) -> None:
+def test_runtime_settings_reads_safe_service_base_urls(tmp_path) -> None:
     env_path = tmp_path / ".env"
     env_path.write_text(
         "\n".join(
@@ -221,6 +221,7 @@ def test_runtime_settings_reads_safe_tx_service_base_url(tmp_path) -> None:
                 "BLOCKSCOUT_PRO_API_KEY=proapi_file_key",
                 "SAFE_TRANSACTION_SERVICE_API_KEY=safe_file_key",
                 "SAFE_TX_SERVICE_BASE_URL=https://safe.test",
+                "SAFE_QUEUE_SERVICE_BASE_URL=https://queue.safe.test",
             ]
         ),
         encoding="utf-8",
@@ -229,6 +230,7 @@ def test_runtime_settings_reads_safe_tx_service_base_url(tmp_path) -> None:
     settings = RuntimeSettings.from_env_file(env_path, environ={})
 
     assert settings.safe_tx_service_base_url == "https://safe.test"
+    assert settings.safe_queue_service_base_url == "https://queue.safe.test"
 
 
 def test_runtime_settings_reads_tailscale_webhook_configuration(tmp_path) -> None:

@@ -117,6 +117,7 @@ async def test_build_runtime_wires_real_safe_wallet_client(
         bot_token="123:ABC",
         blockscout_pro_api_key="proapi_test",
         safe_transaction_service_api_key="safe-api-key",
+        safe_queue_service_base_url="https://queue.safe.test",
         telegram_api_base_url="http://127.0.0.1",
         config_path=config_path,
         state_dir=tmp_path / "states",
@@ -139,6 +140,7 @@ async def test_build_runtime_wires_real_safe_wallet_client(
     components = build_runtime(settings)
 
     assert isinstance(components.safe_wallet, SafeWalletTransactionServiceClient)
+    assert components.safe_queue_service.base_url == "https://queue.safe.test"
     assert [client.chain_id for client in rpc_clients] == ["10", "42161"]
     assert set(components.configured_balance_tokens) == {user.balance_token_address}
     await components.shutdown()

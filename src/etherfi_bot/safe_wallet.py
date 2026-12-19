@@ -21,7 +21,7 @@ from etherfi_bot.safe_tx_preparers import SafeTxCall, SafeTxDataPreparer, checks
 
 ARBITRUM_CHAIN_ID = 42161
 ARBITRUM_TX_SERVICE_BASE_URL = "https://api.safe.global/tx-service/arb1"
-ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
+QUEUE_TRANSACTIONS_PATH = "/api/v1/multisig-transactions"
 
 
 class SafeTxServiceError(RuntimeError):
@@ -59,12 +59,10 @@ class SafeTxServiceClient:
                 params={key: value for key, value in params.items() if value is not None},
             )
         except httpx.RequestError as error:
-            raise SafeTxServiceError("Safe Transaction Service GET failed") from error
+            raise SafeTxServiceError(f"Safe API GET failed for {path}") from error
         return self._json_or_raise(response)
 
-    async def post(
-        self, path: str, payload: dict[str, Any]
-    ) -> dict[str, Any] | None:
+    async def post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             response = await self._client.post(
                 f"{self.base_url}{path}",
@@ -72,23 +70,20 @@ class SafeTxServiceClient:
                 headers={"Content-Type": "application/json"},
             )
         except httpx.RequestError as error:
-            raise SafeTxServiceError("Safe Transaction Service POST failed") from error
-        if response.status_code == 201:
-            return _response_json_or_none(response)
+            raise SafeTxServiceError(f"Safe API POST failed for {path}") from error
         return self._json_or_raise(response)
 
     def _json_or_raise(self, response: httpx.Response) -> dict[str, Any]:
-        if response.is_success:
-            data = _response_json_or_none(response)
-            if isinstance(data, dict):
-                return data
-            raise SafeTxServiceError("Safe Transaction Service response is invalid")
         try:
             payload: Any = response.json()
         except ValueError:
             payload = response.text
+        if response.is_success:
+            if isinstance(payload, dict):
+                return payload
+            raise SafeTxServiceError("Safe API response is invalid")
         raise SafeTxServiceError(
-            "Safe Transaction Service request failed with HTTP "
+            f"Safe API request to {response.request.url.path} failed with HTTP "
             f"{response.status_code}: {payload!r}",
             status_code=response.status_code,
         )
@@ -104,9 +99,11 @@ class SafeWalletTransactionServiceClient:
         tx_service: SafeTxServiceClient,
         top_up_preparer: SafeTxDataPreparer,
         *,
+        queue_service: SafeTxServiceClient,
         chain_id: int = ARBITRUM_CHAIN_ID,
     ) -> None:
         self._tx_service = tx_service
+        self._queue_service = queue_service
         self._top_up_preparer = top_up_preparer
         self._chain_id = int(chain_id)
 
@@ -125,7 +122,7 @@ class SafeWalletTransactionServiceClient:
             safe_info = await get_safe_info(self._tx_service, safe_address)
             proposer_address = proposer_address_from_key(safe_proposer_private_key)
             await require_registered_proposer(
-                self._tx_service, safe_address, proposer_address
+                self._queue_service, safe_address, proposer_address, self._chain_id
             )
             call = self._top_up_preparer.prepare_transaction(
                 safe_address, amount, target_account
@@ -137,11 +134,9 @@ class SafeWalletTransactionServiceClient:
                 chain_id=self._chain_id,
             )
             return await propose_safe_tx(
-                client=self._tx_service,
-                safe_address=safe_address,
+                client=self._queue_service,
                 safe_tx=safe_tx,
                 proposer_private_key=safe_proposer_private_key,
-                origin=f"ether.fi-bot:{user.telegram_user_id}:top-up",
             )
         except SafeTxCreateError:
             raise
@@ -152,8 +147,17 @@ class SafeWalletTransactionServiceClient:
         self, user: UserConfig, safe_tx_id: str
     ) -> SafeTxStatus:
         try:
-            tx = await get_raw_multisig_tx(self._tx_service, safe_tx_id)
-            if tx is None or bool(tx["isExecuted"]):
+            tx = await get_raw_multisig_tx(
+                self._queue_service, f"{QUEUE_TRANSACTIONS_PATH}/{safe_tx_id}"
+            )
+            if tx is None:
+                # Older proposals may not have been copied into the Queue Service.
+                tx = await get_raw_multisig_tx(
+                    self._tx_service, f"/api/v2/multisig-transactions/{safe_tx_id}/"
+                )
+                if tx is None or tx["isExecuted"]:
+                    return SafeTxStatus.FINAL
+            elif tx["txHash"] is not None:
                 return SafeTxStatus.FINAL
             safe_info = await get_safe_info(self._tx_service, user.safe_account)
             if int(safe_info["nonce"]) > int(tx["nonce"]):
@@ -170,10 +174,10 @@ async def get_safe_info(
 
 
 async def get_raw_multisig_tx(
-    client: SafeTxServiceClient, safe_tx_hash: str
+    client: SafeTxServiceClient, path: str
 ) -> dict[str, Any] | None:
     try:
-        return await client.get(f"/api/v2/multisig-transactions/{safe_tx_hash}/")
+        return await client.get(path)
     except SafeTxServiceError as error:
         if error.status_code == 404:
             return None
@@ -184,22 +188,30 @@ async def require_registered_proposer(
     client: SafeTxServiceClient,
     safe_address: str,
     proposer_address: str,
+    chain_id: int,
 ) -> None:
-    proposer_address = checksum(proposer_address)
-    page = await client.get(
-        "/api/v2/delegates/", safe=checksum(safe_address), limit=100
-    )
-    delegates = page.get("results", [])
-    if not isinstance(delegates, list):
-        raise SafeTxCreateError("Safe delegates response is invalid")
-    for row in delegates:
-        if not isinstance(row, dict):
-            continue
-        delegate = row.get("delegate") or ZERO_ADDRESS
-        if checksum(str(delegate)) == proposer_address:
-            return
+    offset = 0
+    while True:
+        page = await client.get(
+            "/api/v1/delegates", delegate=proposer_address, limit=100, offset=offset
+        )
+        delegates = page["results"]
+        if not isinstance(delegates, list):
+            raise SafeTxCreateError("Safe delegates response is invalid")
+        for row in delegates:
+            scope_safe = row["safe"]
+            scope_chain = row["chainId"]
+            if (
+                checksum(row["delegate"]) == proposer_address
+                and (scope_safe is None or checksum(scope_safe) == safe_address)
+                and scope_chain in (None, str(chain_id), chain_id)
+            ):
+                return
+        if not delegates or not page.get("next"):
+            break
+        offset += len(delegates)
     raise SafeTxCreateError(
-        f"{proposer_address} is not registered as proposer for {checksum(safe_address)}"
+        f"{proposer_address} is not registered as proposer for {safe_address}"
     )
 
 
@@ -231,41 +243,42 @@ def build_safe_tx_from_call(
 async def propose_safe_tx(
     *,
     client: SafeTxServiceClient,
-    safe_address: str,
     safe_tx: SafeTx,
     proposer_private_key: str,
-    origin: str,
 ) -> str:
     payload, safe_tx_hash = await asyncio.to_thread(
         _build_safe_tx_proposal,
         safe_tx,
         proposer_private_key,
-        origin,
     )
     try:
-        await client.post(
-            f"/api/v2/safes/{checksum(safe_address)}/multisig-transactions/",
-            payload,
-        )
+        proposal = await client.post(QUEUE_TRANSACTIONS_PATH, payload)
     except SafeTxServiceError:
         # A timeout or duplicate response can happen after the service accepted
         # the deterministic Safe transaction. Reconcile by hash before failing.
-        if await get_raw_multisig_tx(client, safe_tx_hash) is None:
+        proposal = await get_raw_multisig_tx(
+            client, f"{QUEUE_TRANSACTIONS_PATH}/{safe_tx_hash}"
+        )
+        if proposal is None:
             raise
+    returned_hash = proposal.get("safeTxHash")
+    if not isinstance(returned_hash, str) or returned_hash.lower() != safe_tx_hash:
+        raise SafeTxCreateError(
+            "Safe Queue Service returned an unexpected transaction hash"
+        )
     return safe_tx_hash
 
 
 def _build_safe_tx_proposal(
     safe_tx: SafeTx,
     proposer_private_key: str,
-    origin: str,
 ) -> tuple[dict[str, Any], str]:
-    safe_tx.sign(proposer_private_key)
-    if not safe_tx.sorted_signers:
-        raise SafeTxCreateError("Safe tx proposal signature was not produced")
+    signature = safe_tx.sign(proposer_private_key)
     safe_tx_hash = to_0x_hex_str(safe_tx.safe_tx_hash)
     return (
         {
+            "chainId": safe_tx.chain_id,
+            "safe": safe_tx.safe_address,
             "to": safe_tx.to,
             "value": safe_tx.value,
             "data": to_0x_hex_str(safe_tx.data) if safe_tx.data else None,
@@ -276,10 +289,8 @@ def _build_safe_tx_proposal(
             "gasPrice": safe_tx.gas_price,
             "refundReceiver": safe_tx.refund_receiver,
             "nonce": safe_tx.safe_nonce,
-            "contractTransactionHash": safe_tx_hash,
-            "sender": safe_tx.sorted_signers[0],
-            "signature": safe_tx.signatures.hex() if safe_tx.signatures else None,
-            "origin": origin,
+            "signatures": [to_0x_hex_str(signature)],
+            "originName": "ether.fi-bot",
         },
         safe_tx_hash,
     )
@@ -287,10 +298,3 @@ def _build_safe_tx_proposal(
 
 def proposer_address_from_key(proposer_private_key: str) -> str:
     return checksum(Account.from_key(proposer_private_key).address)
-
-
-def _response_json_or_none(response: httpx.Response) -> dict[str, Any] | None:
-    if not response.content:
-        return None
-    data = response.json()
-    return data if isinstance(data, dict) else None

@@ -77,6 +77,7 @@ async def test_shutdown_stops_scheduler_even_without_post_stop() -> None:
     components.optimism_rpc = CloseRecorder()
     components.arbitrum_rpc = CloseRecorder()
     components.safe_tx_service = CloseRecorder()
+    components.safe_queue_service = CloseRecorder()
 
     async def scheduler() -> None:
         await components._stop_scheduler.wait()
@@ -91,6 +92,7 @@ async def test_shutdown_stops_scheduler_even_without_post_stop() -> None:
     assert components.optimism_rpc.closed is True
     assert components.arbitrum_rpc.closed is True
     assert components.safe_tx_service.closed is True
+    assert components.safe_queue_service.closed is True
 
 
 def test_webhook_runtime_delegates_server_and_registration_to_ptb(tmp_path: Path) -> None:

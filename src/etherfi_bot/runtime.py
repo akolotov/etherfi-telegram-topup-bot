@@ -61,6 +61,7 @@ class RuntimeComponents:
     optimism_rpc: BlockscoutJsonRpcClient
     arbitrum_rpc: BlockscoutJsonRpcClient
     safe_tx_service: SafeTxServiceClient
+    safe_queue_service: SafeTxServiceClient
     token_readers: tuple[BlockscoutErc20BalanceReader, ...]
     configured_balance_tokens: tuple[str, ...]
     configured_key_files: tuple[str, ...]
@@ -129,6 +130,7 @@ class RuntimeComponents:
             self.optimism_rpc.aclose(),
             self.arbitrum_rpc.aclose(),
             self.safe_tx_service.aclose(),
+            self.safe_queue_service.aclose(),
         )
 
     async def process_due_ticks(self) -> int:
@@ -221,9 +223,14 @@ def build_runtime(settings: RuntimeSettings) -> RuntimeComponents:
         settings.safe_transaction_service_api_key,
         base_url=settings.safe_tx_service_base_url,
     )
+    safe_queue_service = SafeTxServiceClient(
+        settings.safe_transaction_service_api_key,
+        base_url=settings.safe_queue_service_base_url,
+    )
     safe_wallet = SafeWalletTransactionServiceClient(
         safe_tx_service,
         AaveV3NativeUsdcWithdrawPreparer(arbitrum_token_reader),
+        queue_service=safe_queue_service,
     )
     clock = SystemClock()
     dispatcher = BotDispatcher(
@@ -250,6 +257,7 @@ def build_runtime(settings: RuntimeSettings) -> RuntimeComponents:
         optimism_rpc=optimism_rpc,
         arbitrum_rpc=arbitrum_rpc,
         safe_tx_service=safe_tx_service,
+        safe_queue_service=safe_queue_service,
         token_readers=(optimism_token_reader, arbitrum_token_reader),
         configured_balance_tokens=tuple(
             {user.balance_token_address for user in config.users_by_telegram_id.values()}
