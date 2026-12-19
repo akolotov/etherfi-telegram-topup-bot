@@ -30,6 +30,10 @@ class InitDataError(ValueError):
     pass
 
 
+class ExpiredInitDataError(InitDataError):
+    """Telegram launch data is outside the accepted time window."""
+
+
 def validate_init_data(
     raw: str,
     bot_token: str,
@@ -64,7 +68,9 @@ def validate_init_data(
         raise InitDataError("Invalid Telegram authorization payload") from error
     current = int(time.time() if now is None else now)
     if auth_date > current + 30 or current - auth_date > max_age_seconds:
-        raise InitDataError("Telegram authorization has expired")
+        raise ExpiredInitDataError(
+            "Telegram authorization has expired. Reopen the Mini App in Telegram."
+        )
     return user_id
 
 
@@ -197,7 +203,9 @@ def _format_decimal(value: Decimal) -> str:
 def _error(error: Exception) -> JSONResponse:
     status = 401 if isinstance(error, InitDataError) else 400
     body = {"error": str(error)}
-    if isinstance(error, PendingSafeTransactionError):
+    if isinstance(error, ExpiredInitDataError):
+        body["code"] = "telegram_auth_expired"
+    elif isinstance(error, PendingSafeTransactionError):
         body["code"] = "safe_tx_pending"
     elif isinstance(error, SafeStatusRefreshError):
         body["code"] = "safe_status_unavailable"
