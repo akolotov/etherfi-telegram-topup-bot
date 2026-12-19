@@ -13,6 +13,7 @@ import httpx
 
 OPTIMISM_PUBLIC_RPC_URL = "https://mainnet.optimism.io"
 ARBITRUM_PUBLIC_RPC_URL = "https://arb1.arbitrum.io/rpc"
+SAFE_QUEUE_SERVICE_BASE_URL = "https://api.safe.global/queue"
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ class RuntimeSettings:
     arbitrum_rpc_fallback_url: str | None = ARBITRUM_PUBLIC_RPC_URL
     log_level: str = "INFO"
     mini_app_public_url: str | None = None
+    safe_queue_service_base_url: str = SAFE_QUEUE_SERVICE_BASE_URL
 
     @classmethod
     def from_env_file(
@@ -136,6 +138,10 @@ class RuntimeSettings:
             safe_tx_service_base_url=values.get(
                 "SAFE_TX_SERVICE_BASE_URL",
                 "https://api.safe.global/tx-service/arb1",
+            ),
+            safe_queue_service_base_url=values.get(
+                "SAFE_QUEUE_SERVICE_BASE_URL",
+                SAFE_QUEUE_SERVICE_BASE_URL,
             ),
             config_path=Path(values.get("CONFIG_PATH", "data/config.json")),
             state_dir=Path(values.get("STATE_DIR", "data/user_states")),

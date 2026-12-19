@@ -21,7 +21,6 @@ from etherfi_bot.safe_tx_preparers import SafeTxCall, SafeTxDataPreparer, checks
 
 ARBITRUM_CHAIN_ID = 42161
 ARBITRUM_TX_SERVICE_BASE_URL = "https://api.safe.global/tx-service/arb1"
-SAFE_QUEUE_SERVICE_BASE_URL = "https://api.safe.global/queue"
 QUEUE_TRANSACTIONS_PATH = "/api/v1/multisig-transactions"
 
 

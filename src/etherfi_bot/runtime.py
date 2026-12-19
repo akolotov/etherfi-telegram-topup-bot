@@ -30,7 +30,6 @@ from etherfi_bot.safe_tx_preparers import (
 )
 from etherfi_bot.safe_wallet import (
     ARBITRUM_CHAIN_ID,
-    SAFE_QUEUE_SERVICE_BASE_URL,
     SafeTxServiceClient,
     SafeWalletTransactionServiceClient,
 )
@@ -226,7 +225,7 @@ def build_runtime(settings: RuntimeSettings) -> RuntimeComponents:
     )
     safe_queue_service = SafeTxServiceClient(
         settings.safe_transaction_service_api_key,
-        base_url=SAFE_QUEUE_SERVICE_BASE_URL,
+        base_url=settings.safe_queue_service_base_url,
     )
     safe_wallet = SafeWalletTransactionServiceClient(
         safe_tx_service,
