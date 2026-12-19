@@ -93,3 +93,22 @@ test('Safe errors and balance reload failures allow retry without duplicate pres
     assert.equal(ui.element('presets').children.length, 2);
   }
 });
+
+for (const path of ['refresh-status', 'context']) {
+  test(`expired Telegram authorization during ${path} asks the user to reopen the app`, async () => {
+    const ui = app();
+    await settle();
+    const button = ui.element('check-status');
+    assert.equal(button.hidden, false);
+    if (path === 'context') {
+      ui.responses.push({ status: 200, body: { pending: false } });
+    }
+    const message = 'Telegram authorization has expired. Reopen the Mini App in Telegram.';
+    ui.responses.push({ status: 401, body: { code: 'telegram_auth_expired', error: message } });
+    await button.listeners.click();
+    assert.equal(button.hidden, true);
+    assert.equal(ui.element('form').hidden, true);
+    assert.equal(ui.element('loading').hidden, false);
+    assert.equal(ui.element('loading').textContent, message);
+  });
+}

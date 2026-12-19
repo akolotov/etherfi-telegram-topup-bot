@@ -227,7 +227,7 @@ def test_webhook_accepts_valid_update_larger_than_mini_app_body_limit() -> None:
     assert [item.update_id for item in queue.items] == [123]
 
 
-@pytest.mark.parametrize("outcome", ["pending", "final", "failure", "unknown"])
+@pytest.mark.parametrize("outcome", ["pending", "final", "failure", "unknown", "expired"])
 def test_status_refresh_endpoint_with_real_dispatcher(tmp_path, outcome):
     from etherfi_bot.domain import BotState, SafeTxStatus, UserState
     from tests.conftest import make_dispatcher
@@ -259,8 +259,12 @@ def test_status_refresh_endpoint_with_real_dispatcher(tmp_path, outcome):
             assert blocked.json()["code"] == "safe_tx_pending"
         unauthenticated = client.post("/apps/bot/topup/api/refresh-status")
         assert unauthenticated.status_code == 401
+        assert "code" not in unauthenticated.json()
         assert safe.status_checks == []
         assert client.get("/apps/bot/topup/api/refresh-status", headers=auth).status_code == 405
+        if outcome == "expired":
+            expired = signed_init_data(identity, int(time.time()) - 301)
+            auth = {"Authorization": f"tma {expired}"}
         response = client.post(
             "/apps/bot/topup/api/refresh-status", headers=auth,
             json={"telegram_user_id": 9999},
@@ -272,6 +276,13 @@ def test_status_refresh_endpoint_with_real_dispatcher(tmp_path, outcome):
         elif outcome == "failure":
             assert response.status_code == 400
             assert response.json()["code"] == "safe_status_unavailable"
+        elif outcome == "expired":
+            assert response.status_code == 401
+            assert response.json() == {
+                "code": "telegram_auth_expired",
+                "error": "Telegram authorization has expired. Reopen the Mini App in Telegram.",
+            }
+            assert safe.status_checks == []
         else:
             assert response.status_code == 400
             assert safe.status_checks == []

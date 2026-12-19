@@ -31,11 +31,11 @@
     }
     return body;
   }
-  function showPending(message) {
+  function showStatus(message, canCheckStatus) {
     el("form").hidden = true;
     el("loading").hidden = false;
     el("loading").textContent = message;
-    el("check-status").hidden = false;
+    el("check-status").hidden = !canCheckStatus;
   }
   async function load() {
     tg?.ready(); tg?.expand();
@@ -59,7 +59,8 @@
       el("check-status").hidden = true;
       el("loading").hidden = true; el("form").hidden = false;
     } catch (error) {
-      if (error.code === "safe_tx_pending") showPending(error.message);
+      if (error.code === "safe_tx_pending") showStatus(error.message, true);
+      else if (error.code === "telegram_auth_expired") showStatus(error.message, false);
       else el("loading").textContent = error.message;
     }
   }
@@ -72,7 +73,7 @@
       tg?.HapticFeedback?.notificationOccurred("success"); tg?.close();
     } catch (error) {
       validate();
-      if (error.code === "safe_tx_pending") showPending(error.message);
+      if (error.code === "safe_tx_pending") showStatus(error.message, true);
       else el("error").textContent = error.message;
     }
   });
@@ -83,11 +84,12 @@
     button.textContent = "Checking…";
     try {
       const data = await request("refresh-status", { method: "POST" });
-      if (data.pending) showPending("The Safe transaction is still pending.");
+      if (data.pending) showStatus("The Safe transaction is still pending.", true);
       else await load();
     } catch (error) {
-      showPending(error.code === "safe_status_unavailable"
-        ? "Could not check the transaction status. Try again." : error.message);
+      const message = error.code === "safe_status_unavailable"
+        ? "Could not check the transaction status. Try again." : error.message;
+      showStatus(message, error.code !== "telegram_auth_expired");
     } finally {
       button.disabled = false;
       button.textContent = "Check status";
