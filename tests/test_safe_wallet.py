@@ -21,82 +21,128 @@ from tests.conftest import make_user
 
 PRIVATE_KEY = "0x" + "1".zfill(64)
 TOP_UP_TO = "0x00000000000000000000000000000000000000f0"
+TOP_UP_HASH = "0xa4c0f62531f13cda03e18d1a33a942a4476341f69cfaeeec64d8755ea79ab7e2"
+QUEUE_TX_PATH = "/queue/api/v1/multisig-transactions"
+LEGACY_TX_PATH = "/tx-service/arb1/api/v2/multisig-transactions"
 
 
-async def test_safe_client_creates_top_up_proposal_over_async_http() -> None:
+@pytest.mark.parametrize("global_delegate", [False, True])
+async def test_safe_client_creates_top_up_proposal_over_async_http(
+    global_delegate: bool,
+) -> None:
     user = make_user(telegram_user_id=1001)
+    proposer = proposer_address_from_key(PRIVATE_KEY)
     transport = SafeTransport(
         safe_info={"nonce": "18", "version": "1.3.0+L2"},
-        delegates=[{"delegate": proposer_address_from_key(PRIVATE_KEY).lower()}],
+        delegates=[
+            {
+                "delegate": proposer.lower(),
+                "safe": None if global_delegate else user.safe_account,
+                "chainId": None if global_delegate else "42161",
+            }
+        ],
     )
-    http_client = httpx.AsyncClient(transport=httpx.MockTransport(transport))
-    service = SafeTxServiceClient(
-        "safe-api-key", base_url="https://safe.test", client=http_client
-    )
-    client = SafeWalletTransactionServiceClient(service, StaticPreparer())
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http_client:
+        safe_tx_hash = await make_wallet(http_client).create_top_up_tx(
+            user, Decimal("17"), PRIVATE_KEY
+        )
 
-    safe_tx_hash = await client.create_top_up_tx(user, Decimal("17"), PRIVATE_KEY)
-
-    assert safe_tx_hash.startswith("0x") and len(safe_tx_hash) == 66
+    assert safe_tx_hash == TOP_UP_HASH
     assert [request.url.path for request in transport.get_requests] == [
-        f"/api/v1/safes/{checksum(user.safe_account)}/",
-        "/api/v2/delegates/",
+        f"/tx-service/arb1/api/v1/safes/{checksum(user.safe_account)}/",
+        "/queue/api/v1/delegates",
     ]
-    request = transport.post_requests[0]
+    assert transport.get_requests[1].url.params["delegate"] == proposer
+    (request,) = transport.post_requests
+    assert request.url.path == QUEUE_TX_PATH
     payload = json.loads(request.content)
-    assert payload["to"] == checksum(TOP_UP_TO)
-    assert payload["data"] == "0x1234"
-    assert payload["nonce"] == 18
-    assert payload["contractTransactionHash"] == safe_tx_hash
-    assert payload["sender"] == checksum(Account.from_key(PRIVATE_KEY).address)
-    assert payload["origin"] == "ether.fi-bot:1001:top-up"
+    (signature,) = payload.pop("signatures")
+    assert signature.startswith("0x") and len(signature) == 132
+    assert Account._recover_hash(safe_tx_hash, signature=signature) == proposer
+    assert payload == {
+        "chainId": 42161,
+        "safe": checksum(user.safe_account),
+        "to": checksum(TOP_UP_TO),
+        "value": 0,
+        "data": "0x1234",
+        "operation": 0,
+        "gasToken": "0x" + "0" * 40,
+        "safeTxGas": 0,
+        "baseGas": 0,
+        "gasPrice": 0,
+        "refundReceiver": "0x" + "0" * 40,
+        "nonce": 18,
+        "originName": "ether.fi-bot",
+    }
     assert request.headers["Authorization"] == "Bearer safe-api-key"
-    await http_client.aclose()
+    assert transport.get_requests[0].headers["Authorization"] == "Bearer safe-api-key"
 
 
-async def test_safe_client_recovers_accepted_proposal_after_ambiguous_post() -> None:
-    user = make_user(telegram_user_id=1001)
+@pytest.mark.parametrize("post_status", [409, 500])
+async def test_safe_client_recovers_accepted_proposal_after_ambiguous_post(
+    post_status: int,
+) -> None:
+    user = make_user()
     transport = SafeTransport(
         safe_info={"nonce": "18", "version": "1.3.0+L2"},
-        delegates=[{"delegate": proposer_address_from_key(PRIVATE_KEY).lower()}],
-        post_status=500,
+        delegates=[
+            {
+                "delegate": proposer_address_from_key(PRIVATE_KEY),
+                "safe": user.safe_account,
+                "chainId": "42161",
+            }
+        ],
+        post_status=post_status,
         tx_status=200,
-        tx_payload={"isExecuted": False, "nonce": 18},
+        tx_payload={"safeTxHash": TOP_UP_HASH, "txHash": None, "nonce": "18"},
     )
-    http_client = httpx.AsyncClient(transport=httpx.MockTransport(transport))
-    client = SafeWalletTransactionServiceClient(
-        SafeTxServiceClient(
-            "safe-api-key", base_url="https://safe.test", client=http_client
-        ),
-        StaticPreparer(),
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http_client:
+        safe_tx_hash = await make_wallet(http_client).create_top_up_tx(
+            user, Decimal("17"), PRIVATE_KEY
+        )
+
+    assert safe_tx_hash == TOP_UP_HASH
+    assert len(transport.post_requests) == 1
+    assert transport.get_requests[-1].url.path == f"{QUEUE_TX_PATH}/{safe_tx_hash}"
+
+
+async def test_safe_client_reads_next_page_of_delegates() -> None:
+    user = make_user()
+    proposer = proposer_address_from_key(PRIVATE_KEY)
+    transport = SafeTransport(
+        safe_info={"nonce": "18", "version": "1.3.0+L2"},
+        delegates=[
+            {"delegate": proposer, "safe": user.safe_account, "chainId": "1"},
+            {"delegate": proposer, "safe": TOP_UP_TO, "chainId": "42161"},
+            {"delegate": proposer, "safe": user.safe_account, "chainId": "42161"},
+        ],
+        delegate_page_size=2,
     )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http_client:
+        assert await make_wallet(http_client).create_top_up_tx(
+            user, Decimal("17"), PRIVATE_KEY
+        ) == TOP_UP_HASH
 
-    safe_tx_hash = await client.create_top_up_tx(user, Decimal("17"), PRIVATE_KEY)
-
-    assert safe_tx_hash == json.loads(transport.post_requests[0].content)[
-        "contractTransactionHash"
+    assert [request.url.params["offset"] for request in transport.get_requests[1:]] == [
+        "0",
+        "2",
     ]
-    assert any(
-        request.url.path.endswith(f"/{safe_tx_hash}/")
-        for request in transport.get_requests
-    )
-    await http_client.aclose()
 
 
 async def test_safe_client_rejects_unregistered_proposer() -> None:
+    user = make_user()
+    proposer = proposer_address_from_key(PRIVATE_KEY)
     transport = SafeTransport(
-        safe_info={"nonce": "18", "version": "1.3.0+L2"}, delegates=[]
+        safe_info={"nonce": "18", "version": "1.3.0+L2"},
+        delegates=[
+            {"delegate": proposer, "safe": user.safe_account, "chainId": "1"},
+            {"delegate": proposer, "safe": TOP_UP_TO, "chainId": "42161"},
+        ],
     )
-    http_client = httpx.AsyncClient(transport=httpx.MockTransport(transport))
-    client = SafeWalletTransactionServiceClient(
-        SafeTxServiceClient(
-            "safe-api-key", base_url="https://safe.test", client=http_client
-        ),
-        StaticPreparer(),
-    )
-    with pytest.raises(SafeTxCreateError, match="not registered as proposer"):
-        await client.create_top_up_tx(make_user(), Decimal("17"), PRIVATE_KEY)
-    await http_client.aclose()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http_client:
+        with pytest.raises(SafeTxCreateError, match="not registered as proposer"):
+            await make_wallet(http_client).create_top_up_tx(user, Decimal("17"), PRIVATE_KEY)
+    assert transport.post_requests == []
 
 
 @pytest.mark.parametrize("method", ["get", "post"])
@@ -112,67 +158,66 @@ async def test_safe_service_wraps_async_network_errors(method: str) -> None:
         if method == "get":
             await service.get("/api/v1/safes/0x1/")
         else:
-            await service.post("/api/v2/safes/0x1/multisig-transactions/", {})
+            await service.post("/api/v1/multisig-transactions", {})
     await http_client.aclose()
 
 
 @pytest.mark.parametrize(
-    ("tx_status", "tx_payload", "safe_info", "expected"),
+    ("tx_status", "tx_payload", "legacy_tx", "safe_nonce", "expected"),
     [
-        (404, {"detail": "not found"}, None, SafeTxStatus.FINAL),
-        (200, {"isExecuted": True, "nonce": 18}, None, SafeTxStatus.FINAL),
-        (
-            200,
-            {"isExecuted": False, "nonce": 18},
-            {"nonce": "19", "version": "1.3.0+L2"},
-            SafeTxStatus.FINAL,
-        ),
-        (
-            200,
-            {"isExecuted": False, "nonce": 18},
-            {"nonce": "18", "version": "1.3.0+L2"},
-            SafeTxStatus.PENDING,
-        ),
+        (404, None, None, None, SafeTxStatus.FINAL),
+        (404, None, {"isExecuted": False, "nonce": "18"}, "18", SafeTxStatus.PENDING),
+        (404, None, {"isExecuted": True}, None, SafeTxStatus.FINAL),
+        (200, {"txHash": "0xtx", "failed": True}, None, None, SafeTxStatus.FINAL),
+        (200, {"txHash": None, "nonce": "18"}, None, "19", SafeTxStatus.FINAL),
+        (200, {"txHash": None, "nonce": "18"}, None, "18", SafeTxStatus.PENDING),
     ],
 )
 async def test_safe_client_maps_transaction_status(
     tx_status: int,
-    tx_payload: dict[str, Any],
-    safe_info: dict[str, Any] | None,
+    tx_payload: dict[str, Any] | None,
+    legacy_tx: dict[str, Any] | None,
+    safe_nonce: str | None,
     expected: SafeTxStatus,
 ) -> None:
     transport = SafeTransport(
-        safe_info=safe_info,
+        safe_info={"nonce": safe_nonce} if safe_nonce is not None else None,
         tx_status=tx_status,
         tx_payload=tx_payload,
+        legacy_tx=legacy_tx,
     )
-    http_client = httpx.AsyncClient(transport=httpx.MockTransport(transport))
-    client = SafeWalletTransactionServiceClient(
-        SafeTxServiceClient(
-            "safe-api-key", base_url="https://safe.test", client=http_client
-        ),
-        StaticPreparer(),
-    )
-    assert await client.get_tx_status(make_user(), "0xsafehash") is expected
-    await http_client.aclose()
+    user = make_user()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http_client:
+        assert await make_wallet(http_client).get_tx_status(user, TOP_UP_HASH) is expected
+
+    paths = [f"{QUEUE_TX_PATH}/{TOP_UP_HASH}"]
+    if tx_status == 404:
+        paths.append(f"{LEGACY_TX_PATH}/{TOP_UP_HASH}/")
+    if safe_nonce is not None:
+        paths.append(f"/tx-service/arb1/api/v1/safes/{checksum(user.safe_account)}/")
+    assert [request.url.path for request in transport.get_requests] == paths
 
 
 async def test_safe_client_wraps_service_errors_by_operation() -> None:
     async def server_error(request: httpx.Request) -> httpx.Response:
         return httpx.Response(500, json={"detail": "server error"})
 
-    http_client = httpx.AsyncClient(transport=httpx.MockTransport(server_error))
-    client = SafeWalletTransactionServiceClient(
-        SafeTxServiceClient(
-            "safe-api-key", base_url="https://safe.test", client=http_client
-        ),
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server_error)) as http_client:
+        client = make_wallet(http_client)
+        with pytest.raises(SafeTxStatusReadError):
+            await client.get_tx_status(make_user(), TOP_UP_HASH)
+        with pytest.raises(SafeTxCreateError):
+            await client.create_top_up_tx(make_user(), Decimal("1"), PRIVATE_KEY)
+
+
+def make_wallet(http_client: httpx.AsyncClient) -> SafeWalletTransactionServiceClient:
+    return SafeWalletTransactionServiceClient(
+        SafeTxServiceClient("safe-api-key", client=http_client),
         StaticPreparer(),
+        queue_service=SafeTxServiceClient(
+            "safe-api-key", base_url="https://api.safe.global/queue", client=http_client
+        ),
     )
-    with pytest.raises(SafeTxStatusReadError):
-        await client.get_tx_status(make_user(), "0xsafehash")
-    with pytest.raises(SafeTxCreateError):
-        await client.create_top_up_tx(make_user(), Decimal("1"), PRIVATE_KEY)
-    await http_client.aclose()
 
 
 class StaticPreparer:
@@ -193,32 +238,47 @@ class SafeTransport:
         self,
         *,
         safe_info: dict[str, Any] | None = None,
-        delegates: list[dict[str, str]] | None = None,
+        delegates: list[dict[str, str | None]] | None = None,
+        delegate_page_size: int = 100,
         tx_status: int = 404,
         tx_payload: dict[str, Any] | None = None,
+        legacy_tx: dict[str, Any] | None = None,
         post_status: int = 201,
     ) -> None:
         self.safe_info = safe_info
         self.delegates = delegates if delegates is not None else []
+        self.delegate_page_size = delegate_page_size
         self.tx_status = tx_status
         self.tx_payload = tx_payload or {"detail": "not found"}
+        self.legacy_tx = legacy_tx
         self.post_status = post_status
         self.get_requests: list[httpx.Request] = []
         self.post_requests: list[httpx.Request] = []
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
         if request.method == "POST":
             self.post_requests.append(request)
-            return httpx.Response(self.post_status, json={"detail": "post response"})
+            assert path == QUEUE_TX_PATH
+            return httpx.Response(self.post_status, json={"safeTxHash": TOP_UP_HASH})
         self.get_requests.append(request)
-        path = request.url.path
-        if path.startswith("/api/v1/safes/"):
+        if path.startswith("/tx-service/arb1/api/v1/safes/"):
             return httpx.Response(
                 200,
                 json=self.safe_info or {"nonce": "0", "version": "1.3.0+L2"},
             )
-        if path == "/api/v2/delegates/":
-            return httpx.Response(200, json={"results": self.delegates})
-        if path.startswith("/api/v2/multisig-transactions/"):
+        if path == "/queue/api/v1/delegates":
+            offset = int(request.url.params["offset"])
+            end = offset + self.delegate_page_size
+            return httpx.Response(
+                200,
+                json={
+                    "results": self.delegates[offset:end],
+                    "next": f"?offset={end}" if end < len(self.delegates) else None,
+                },
+            )
+        if path.startswith(f"{QUEUE_TX_PATH}/") and not path.endswith("/"):
             return httpx.Response(self.tx_status, json=self.tx_payload)
+        if path.startswith(f"{LEGACY_TX_PATH}/") and self.legacy_tx is not None:
+            return httpx.Response(200, json=self.legacy_tx)
         return httpx.Response(404, json={"detail": "not found"})
