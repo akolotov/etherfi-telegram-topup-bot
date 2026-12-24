@@ -25,7 +25,7 @@ async def test_balance_provider_denominates_large_precise_balance() -> None:
         )
     )
 
-    assert await provider.get_balance(make_user()) == Decimal(
+    assert await provider.get_balance(make_user().target_account, make_user().main_token_address) == Decimal(
         "123456789012345678901234.56789"
     )
 
@@ -34,7 +34,7 @@ async def test_balance_provider_wraps_invalid_and_rpc_errors() -> None:
     for error in [BlockscoutJsonRpcError("unavailable"), ValueError("bad")]:
         provider = BlockscoutBalanceProvider(FailingTokenReader(error))
         with pytest.raises(BalanceReadError):
-            await provider.get_balance(make_user())
+            await provider.get_balance(make_user().target_account, make_user().main_token_address)
 
 
 async def test_erc20_reader_preloads_unique_decimals_and_caches() -> None:

@@ -142,7 +142,7 @@ async def test_build_runtime_wires_real_safe_wallet_client(
     assert isinstance(components.safe_wallet, SafeWalletTransactionServiceClient)
     assert components.safe_queue_service.base_url == "https://queue.safe.test"
     assert [client.chain_id for client in rpc_clients] == ["10", "42161"]
-    assert set(components.configured_balance_tokens) == {user.balance_token_address}
+    assert set(components.configured_balance_tokens) == {user.main_token_address}
     await components.shutdown()
 
 

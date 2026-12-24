@@ -318,11 +318,12 @@ class FsmService:
             state = self._states.load(user.telegram_user_id)
             self._require_manual_top_up(user, state)
             await self._expire_manual_top_up(state)
-            target_balance, safe_balance = await self._read_manual_balances(user)
+            token_balances, safe_balance = await self._read_manual_balances(user)
             assert user.manual_top_up is not None
             self._states.save(state)
             return ManualTopUpContext(
-                target_balance=target_balance,
+                target_balance=sum(token_balances.values(), Decimal(0)),
+                token_balances=token_balances,
                 safe_balance=safe_balance,
                 maximum_amount=min(
                     safe_balance, user.manual_top_up.max_custom_amount
@@ -414,7 +415,8 @@ class FsmService:
         balance: Decimal | None = None
         balance_error: BalanceReadError | None = None
         try:
-            balance = await self._balances.get_balance(user)
+            balances = await self._read_card_balances(user)
+            balance = sum(balances.values(), Decimal(0))
         except BalanceReadError as error:
             balance_error = error
 
@@ -787,7 +789,8 @@ class FsmService:
         state.current_message_id = None
         self._clear_low_context(state)
         try:
-            fresh_balance = await self._balances.get_balance(user)
+            balances = await self._read_card_balances(user)
+            fresh_balance = sum(balances.values(), Decimal(0))
         except BalanceReadError as error:
             self._log_user_event(
                 logging.WARNING,
@@ -797,7 +800,7 @@ class FsmService:
                 state=BotState.MONITORING,
                 message_id=message_id,
                 target_account=user.target_account,
-                balance_token_address=user.balance_token_address,
+                main_token_address=user.main_token_address,
                 error_type=type(error).__name__,
                 error=error,
             )
@@ -808,7 +811,7 @@ class FsmService:
             state.state = BotState.MONITORING
             return
 
-        amount = user.target_max_balance - fresh_balance
+        amount = user.target_max_balance - balances[user.main_token_symbol]
         if self._balance_ok(user, fresh_balance) or amount <= 0:
             reason = (
                 "fresh_balance_ok"
@@ -968,17 +971,23 @@ class FsmService:
             )
             raise ManualTopUpError("Could not refresh the Safe balance") from error
 
+    async def _read_card_balances(self, user: UserConfig) -> dict[str, Decimal]:
+        return {
+            symbol: await self._balances.get_balance(user.target_account, address)
+            for symbol, address in user.balance_tokens
+        }
+
     async def _read_manual_balances(
         self, user: UserConfig
-    ) -> tuple[Decimal, Decimal]:
+    ) -> tuple[dict[str, Decimal], Decimal]:
         try:
-            target_balance = await self._balances.get_balance(user)
+            balances = await self._read_card_balances(user)
         except BalanceReadError as error:
             await self._notify_admin(
                 f"Balance read failed for target account {user.target_account}: {error}"
             )
             raise ManualTopUpError("Could not refresh the card balance") from error
-        return target_balance, await self._read_safe_balance(user)
+        return balances, await self._read_safe_balance(user)
 
     def _is_manual_callback(
         self, state: UserState, message_id: int, request_id: str
@@ -1204,7 +1213,7 @@ class FsmService:
         log_fields: dict[str, object] = {
             "telegram_user_id": user.telegram_user_id,
             "target_account": user.target_account,
-            "balance_token_address": user.balance_token_address,
+            "main_token_address": user.main_token_address,
             "safe_account": user.safe_account,
             "safe_proposer_key_file": user.safe_proposer_key_file,
         }

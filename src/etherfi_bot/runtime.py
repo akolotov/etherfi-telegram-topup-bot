@@ -260,7 +260,11 @@ def build_runtime(settings: RuntimeSettings) -> RuntimeComponents:
         safe_queue_service=safe_queue_service,
         token_readers=(optimism_token_reader, arbitrum_token_reader),
         configured_balance_tokens=tuple(
-            {user.balance_token_address for user in config.users_by_telegram_id.values()}
+            {
+                address
+                for user in config.users_by_telegram_id.values()
+                for _, address in user.balance_tokens
+            }
         ),
         configured_key_files=tuple(
             user.safe_proposer_key_file for user in config.users_by_telegram_id.values()

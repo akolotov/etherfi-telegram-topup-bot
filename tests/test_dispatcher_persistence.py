@@ -39,10 +39,12 @@ def test_dispatcher_ignores_unknown_users_and_starts_configured(tmp_path) -> Non
     assert states.load(user.telegram_user_id).state is BotState.MONITORING
 
 
-def test_json_config_repository_round_trips_balance_token_address(tmp_path) -> None:
+def test_json_config_repository_round_trips_main_token_address(tmp_path) -> None:
     user = make_user(
         telegram_user_id=1001,
-        balance_token_address="0x9999999999999999999999999999999999999999",
+        additional_tokens=(("USDT0", "0x" + "ab" * 20),),
+        main_token_symbol="DAI",
+        main_token_address="0x9999999999999999999999999999999999999999",
     )
     config_path = write_config(tmp_path / "config.json", [user])
 
@@ -50,7 +52,9 @@ def test_json_config_repository_round_trips_balance_token_address(tmp_path) -> N
 
     loaded_user = config.user(user.telegram_user_id)
     assert loaded_user is not None
-    assert loaded_user.balance_token_address == user.balance_token_address
+    assert loaded_user.main_token_symbol == "DAI"
+    assert loaded_user.additional_tokens == user.additional_tokens
+    assert loaded_user.main_token_address == user.main_token_address
 
 
 def test_json_config_repository_rejects_target_max_below_threshold(tmp_path) -> None:
@@ -65,7 +69,7 @@ def test_json_config_repository_rejects_target_max_below_threshold(tmp_path) -> 
 
 
 @pytest.mark.parametrize("invalid_value", [None, "", "   ", 123])
-def test_json_config_repository_rejects_invalid_balance_token_address(
+def test_json_config_repository_rejects_invalid_main_token_address(
     tmp_path,
     invalid_value,
 ) -> None:
@@ -76,7 +80,7 @@ def test_json_config_repository_rejects_invalid_balance_token_address(
             {
                 "telegram_user_id": user.telegram_user_id,
                 "target_account": user.target_account,
-                "balance_token_address": invalid_value,
+                "tokens": {"main": {"DAI": invalid_value}},
                 "balance_threshold": str(user.balance_threshold),
                 "target_max_balance": str(user.target_max_balance),
                 "balance_check_interval_seconds": user.balance_check_interval_seconds,
@@ -92,7 +96,7 @@ def test_json_config_repository_rejects_invalid_balance_token_address(
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps(payload), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="balance_token_address must be a non-empty string"):
+    with pytest.raises(ValueError, match="Invalid balance token address"):
         JsonConfigRepository(config_path).load()
 
 
@@ -108,7 +112,7 @@ def test_json_config_repository_rejects_invalid_safe_proposer_key_file(
             {
                 "telegram_user_id": user.telegram_user_id,
                 "target_account": user.target_account,
-                "balance_token_address": user.balance_token_address,
+                "tokens": {"main": {user.main_token_symbol: user.main_token_address}},
                 "balance_threshold": str(user.balance_threshold),
                 "target_max_balance": str(user.target_max_balance),
                 "balance_check_interval_seconds": user.balance_check_interval_seconds,
@@ -531,3 +535,22 @@ async def test_new_dispatcher_restart_processes_multiple_due_users(tmp_path) -> 
         user1.telegram_user_id,
         user2.telegram_user_id,
     ]
+
+
+def test_duplicate_token_addresses_are_case_insensitive(tmp_path) -> None:
+    user = make_user(
+        main_token_address="0x" + "ab" * 20,
+        additional_tokens=(("USDT0", "0x" + "AB" * 20),),
+    )
+    with pytest.raises(ValueError, match="Duplicate balance token"):
+        JsonConfigRepository(write_config(tmp_path / "config.json", [user])).load()
+
+
+@pytest.mark.parametrize("symbols", [(), ("DAI", "USDT0")])
+def test_config_requires_exactly_one_main_token(tmp_path, symbols) -> None:
+    path = write_config(tmp_path / "config.json", [make_user()])
+    payload = json.loads(path.read_text())
+    payload["users"][0]["tokens"]["main"] = dict.fromkeys(symbols, "0x" + "ab" * 20)
+    path.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="exactly one token"):
+        JsonConfigRepository(path).load()

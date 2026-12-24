@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 import httpx
 
-from etherfi_bot.domain import BalanceReadError, UserConfig
+from etherfi_bot.domain import BalanceReadError
 from etherfi_bot.evm import checksum, encode_contract_method, uint256_from_hex
 
 
@@ -39,12 +39,12 @@ class BlockscoutBalanceProvider:
     def __init__(self, token_reader: Erc20BalanceReader) -> None:
         self._token_reader = token_reader
 
-    async def get_balance(self, user: UserConfig) -> Decimal:
+    async def get_balance(self, account_address: str, token_address: str) -> Decimal:
         try:
             balance_base_units = await self._token_reader.get_balance_base_units(
-                user.balance_token_address, user.target_account
+                token_address, account_address
             )
-            decimals = await self._token_reader.get_decimals(user.balance_token_address)
+            decimals = await self._token_reader.get_decimals(token_address)
             return _decimal_from_raw_token_units(balance_base_units, decimals)
         except BlockscoutJsonRpcError as error:
             raise BalanceReadError(str(error)) from error

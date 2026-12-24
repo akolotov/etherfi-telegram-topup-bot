@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -90,6 +91,7 @@ class ManualTopUpConfig:
 @dataclass(frozen=True)
 class ManualTopUpContext:
     target_balance: Decimal
+    token_balances: dict[str, Decimal]
     safe_balance: Decimal
     maximum_amount: Decimal
     preset_amounts: tuple[Decimal, ...]
@@ -101,7 +103,8 @@ class ManualTopUpContext:
 class UserConfig:
     telegram_user_id: int
     target_account: str
-    balance_token_address: str
+    main_token_symbol: str
+    main_token_address: str
     balance_threshold: Decimal
     target_max_balance: Decimal
     balance_check_interval_seconds: int
@@ -110,12 +113,24 @@ class UserConfig:
     low_balance_notification_limit: int
     low_balance_notification_cooldown_seconds: int
     manual_top_up: ManualTopUpConfig | None = None
+    additional_tokens: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def balance_tokens(self) -> tuple[tuple[str, str], ...]:
+        return ((self.main_token_symbol, self.main_token_address), *self.additional_tokens)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "UserConfig":
-        balance_token_address = data["balance_token_address"]
-        if not isinstance(balance_token_address, str) or not balance_token_address.strip():
-            raise ValueError("balance_token_address must be a non-empty string")
+        tokens = data.get("tokens")
+        if not isinstance(tokens, dict):
+            raise ValueError("tokens must be an object")
+        main = tokens.get("main")
+        if not isinstance(main, dict) or len(main) != 1:
+            raise ValueError("tokens.main must contain exactly one token")
+        main_symbol, main_address = next(iter(main.items()))
+        additional = tokens.get("additional", {})
+        if not isinstance(additional, dict):
+            raise ValueError("tokens.additional must map symbols to addresses")
         safe_proposer_key_file = data["safe_proposer_key_file"]
         if (
             not isinstance(safe_proposer_key_file, str)
@@ -126,7 +141,9 @@ class UserConfig:
         config = cls(
             telegram_user_id=int(data["telegram_user_id"]),
             target_account=str(data["target_account"]),
-            balance_token_address=balance_token_address.strip(),
+            main_token_symbol=main_symbol,
+            main_token_address=main_address,
+            additional_tokens=tuple(additional.items()),
             balance_threshold=Decimal(str(data["balance_threshold"])),
             target_max_balance=Decimal(str(data["target_max_balance"])),
             balance_check_interval_seconds=int(data["balance_check_interval_seconds"]),
@@ -144,11 +161,17 @@ class UserConfig:
         return config
 
     def validate(self) -> None:
-        if (
-            not isinstance(self.balance_token_address, str)
-            or not self.balance_token_address.strip()
-        ):
-            raise ValueError("balance_token_address must be a non-empty string")
+        addresses = set()
+        symbols = set()
+        for symbol, address in self.balance_tokens:
+            if not isinstance(symbol, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,24}", symbol):
+                raise ValueError("Invalid balance token symbol")
+            if not isinstance(address, str) or not re.fullmatch(r"0x[0-9a-fA-F]{40}", address):
+                raise ValueError("Invalid balance token address")
+            if address.lower() in addresses or symbol.upper() in symbols:
+                raise ValueError("Duplicate balance token address or symbol")
+            addresses.add(address.lower())
+            symbols.add(symbol.upper())
         if (
             not isinstance(self.safe_proposer_key_file, str)
             or not self.safe_proposer_key_file.strip()

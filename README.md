@@ -65,7 +65,9 @@ Before filling in `.env`:
 - Get `BLOCKSCOUT_PRO_API_KEY` from the [Blockscout Developer Portal](https://dev.blockscout.com/).
 - Get `SAFE_TRANSACTION_SERVICE_API_KEY` from the [Safe Developer Portal](https://developer.safe.global/). The bot uses this key for both Safe APIs. It checks proposers, submits top-up proposals, and reads their status through Safe Queue Service. It reads the Safe nonce and version through Safe Transaction Service and checks older proposals there if Queue Service returns `404`.
 
-Configure allowed Telegram users in `data/config.json`. The bot only reacts to Telegram user IDs listed there. Each user also sets `balance_token_address`, which is the token checked for the target account balance.
+Configure allowed Telegram users in `data/config.json`. The bot only reacts to Telegram user IDs listed there. Set `tokens.main` to exactly one symbol-to-address pair on Optimism. Optionally add more stablecoins under `tokens.additional` using the same format (see `data/config.json.example`). The Mini App uses the configured symbols. Migrate existing configurations to this structure before starting the bot.
+
+The bot normalizes each balance by its token decimals and adds them 1:1 for threshold checks and the Mini App card total. If any read fails, the total is unavailable. On confirmation of a low-balance prompt, the bot rechecks the total and requests `target_max_balance` minus the current main token balance. The resulting total can exceed that target. The Safe sends USDC regardless of the main token setting.
 
 To find a Telegram user ID, have the user send `/start` to the bot before they
 are added to `data/config.json`, then check the bot logs for

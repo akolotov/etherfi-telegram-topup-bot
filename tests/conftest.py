@@ -86,7 +86,9 @@ class AsyncTestFacade:
 def make_user(
     telegram_user_id: int = 1001,
     *,
-    balance_token_address: str = "0x0000000000000000000000000000000000000001",
+    main_token_symbol: str = "USDC",
+    main_token_address: str = "0x0000000000000000000000000000000000000001",
+    additional_tokens: tuple[tuple[str, str], ...] = (),
     threshold: Decimal | str = "10",
     max_balance: Decimal | str = "20",
     interval: int = 60,
@@ -97,7 +99,9 @@ def make_user(
     return UserConfig(
         telegram_user_id=telegram_user_id,
         target_account=f"0x{telegram_user_id:040x}"[-42:],
-        balance_token_address=balance_token_address,
+        main_token_symbol=main_token_symbol,
+        main_token_address=main_token_address,
+        additional_tokens=additional_tokens,
         balance_threshold=Decimal(str(threshold)),
         target_max_balance=Decimal(str(max_balance)),
         balance_check_interval_seconds=interval,
@@ -152,7 +156,10 @@ def write_config(path: Path, users: list[UserConfig], admin_user_id: int | None 
             {
                 "telegram_user_id": user.telegram_user_id,
                 "target_account": user.target_account,
-                "balance_token_address": user.balance_token_address,
+                "tokens": {
+                    "main": {user.main_token_symbol: user.main_token_address},
+                    "additional": dict(user.additional_tokens),
+                },
                 "balance_threshold": str(user.balance_threshold),
                 "target_max_balance": str(user.target_max_balance),
                 "balance_check_interval_seconds": user.balance_check_interval_seconds,

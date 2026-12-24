@@ -67,6 +67,7 @@ def test_context_endpoint_uses_authenticated_telegram_identity() -> None:
             self.requested_user_id = user_id
             return ManualTopUpContext(
                 target_balance=Decimal("300"),
+                token_balances={"USDC": Decimal("100"), "USDT0": Decimal("200")},
                 safe_balance=Decimal("1200"),
                 maximum_amount=Decimal("1200"),
                 preset_amounts=(Decimal("250"), Decimal("500")),
@@ -96,6 +97,7 @@ def test_context_endpoint_uses_authenticated_telegram_identity() -> None:
     assert dispatcher.requested_user_id == 1001
     assert response.json() == {
         "target_balance": "300",
+        "token_balances": {"USDC": "100", "USDT0": "200"},
         "safe_balance": "1200",
         "maximum_amount": "1200",
         "preset_amounts": ["250", "500"],
@@ -143,6 +145,7 @@ def test_context_endpoint_serializes_decimal_values_without_exponents() -> None:
         async def manual_top_up_context(self, _user_id):
             return ManualTopUpContext(
                 target_balance=Decimal("1E+3"),
+                token_balances={"USDC": Decimal("1E+3")},
                 safe_balance=Decimal("2E+3"),
                 maximum_amount=Decimal("2E+3"),
                 preset_amounts=(Decimal("1E+3"),),

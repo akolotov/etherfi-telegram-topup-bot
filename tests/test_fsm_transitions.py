@@ -131,7 +131,7 @@ def test_s1_balance_read_failure_notifies_admin_and_keeps_state(harness_factory)
         f"{harness.user.target_account}: Could not read balance"
     )
     assert str(harness.user.telegram_user_id) not in harness.telegram.admin_errors[0][1]
-    assert harness.user.balance_token_address not in harness.telegram.admin_errors[0][1]
+    assert harness.user.main_token_address not in harness.telegram.admin_errors[0][1]
 
 
 def test_low_balance_drop_notifies_admin_once_until_balance_recovers_above_threshold(
@@ -417,24 +417,24 @@ def test_top_up_success_uses_fresh_balance_and_creates_safe_tx(harness_factory) 
         f"to top up {harness.user.target_account}"
     )
     assert "1001" not in harness.telegram.admin_errors[-1][1]
-    assert harness.user.balance_token_address not in harness.telegram.admin_errors[-1][1]
+    assert harness.user.main_token_address not in harness.telegram.admin_errors[-1][1]
     assert "safe-tx-1" not in harness.telegram.admin_errors[-1][1]
 
 
-def test_balance_tick_reads_configured_balance_token_address(harness_factory) -> None:
+def test_balance_tick_reads_configured_main_token_address(harness_factory) -> None:
     user = make_user(
         telegram_user_id=2401,
-        balance_token_address="0x9999999999999999999999999999999999999999",
+        main_token_address="0x9999999999999999999999999999999999999999",
     )
     harness = harness_factory(user)
     start_user(harness)
     harness.balances.set_balance(user.target_account, "50")
-    harness.balances.set_balance(user.target_account, "1", user.balance_token_address)
+    harness.balances.set_balance(user.target_account, "1", user.main_token_address)
 
     state = harness.fsm.balance_tick(user)
 
     assert state.state is BotState.LOW_PROMPT
-    assert harness.balances.reads == [(user.target_account, user.balance_token_address)]
+    assert harness.balances.reads == [(user.target_account, user.main_token_address)]
 
 
 def test_top_up_uses_balance_token_for_balance_only_not_safe_tx_recipient(
@@ -442,13 +442,13 @@ def test_top_up_uses_balance_token_for_balance_only_not_safe_tx_recipient(
 ) -> None:
     user = make_user(
         telegram_user_id=2402,
-        balance_token_address="0x8888888888888888888888888888888888888888",
+        main_token_address="0x8888888888888888888888888888888888888888",
     )
     harness = harness_factory(user)
     start_user(harness)
-    harness.balances.set_balance(user.target_account, "1", user.balance_token_address)
+    harness.balances.set_balance(user.target_account, "1", user.main_token_address)
     prompt_state = harness.fsm.balance_tick(user)
-    harness.balances.set_balance(user.target_account, "3", user.balance_token_address)
+    harness.balances.set_balance(user.target_account, "3", user.main_token_address)
 
     state = harness.fsm.callback_top_up(user, prompt_state.current_message_id)
 
@@ -456,8 +456,8 @@ def test_top_up_uses_balance_token_for_balance_only_not_safe_tx_recipient(
     assert harness.safe.created_txs[0].recipient == user.target_account
     assert harness.safe.created_txs[0].amount == Decimal("17")
     assert harness.balances.reads == [
-        (user.target_account, user.balance_token_address),
-        (user.target_account, user.balance_token_address),
+        (user.target_account, user.main_token_address),
+        (user.target_account, user.main_token_address),
     ]
 
 
@@ -1168,3 +1168,35 @@ def test_callback_on_safe_tx_pending_reminder_is_stale_even_if_existing_notice_w
     assert len(harness.telegram.messages) == message_count
     assert len(harness.telegram.removed_buttons) == removed_count
     assert all(message.kind != "existing_safe_tx_notice" for message in harness.telegram.messages)
+
+
+def test_combined_threshold_and_main_only_top_up(harness_factory) -> None:
+    other = "0x" + "ab" * 20
+    user = make_user(main_token_symbol="DAI", additional_tokens=(("USDC", other),))
+    harness = harness_factory(user)
+    start_user(harness)
+    harness.balances.set_balance(user.target_account, "3")
+    harness.balances.set_balance(user.target_account, "8", other)
+    assert harness.fsm.balance_tick(user).state is BotState.MONITORING
+
+    harness.balances.set_balance(user.target_account, "2", other)
+    prompt = harness.fsm.balance_tick(user)
+    assert prompt.state is BotState.LOW_PROMPT
+    harness.balances.set_balance(user.target_account, "8", other)
+    harness.fsm.callback_top_up(user, prompt.current_message_id)
+    assert not harness.safe.created_txs
+
+    harness.balances.set_balance(user.target_account, "2", other)
+    prompt = harness.fsm.balance_tick(user)
+    harness.fsm.callback_top_up(user, prompt.current_message_id)
+    assert harness.safe.created_txs[0].amount == Decimal("17")
+
+
+def test_missing_secondary_balance_skips_threshold(harness_factory) -> None:
+    other = "0x" + "ab" * 20
+    user = make_user(additional_tokens=(("USDT0", other),))
+    harness = harness_factory(user)
+    start_user(harness)
+    harness.balances.fail_balances.add((user.target_account, other))
+    assert harness.fsm.balance_tick(user).state is BotState.MONITORING
+    assert harness.telegram.admin_errors

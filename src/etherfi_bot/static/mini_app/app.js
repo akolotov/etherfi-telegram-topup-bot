@@ -8,6 +8,46 @@
   function format(value) {
     return new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 }).format(Number(value));
   }
+  const info = el("balance-info");
+  const breakdown = el("breakdown");
+  function showBreakdown(open) {
+    breakdown.hidden = !open;
+    info.setAttribute("aria-expanded", String(open));
+  }
+  info.addEventListener("pointerenter", event => {
+    if (event.pointerType === "mouse") showBreakdown(true);
+  });
+  info.closest(".card").addEventListener("pointerleave", event => {
+    if (event.pointerType === "mouse") showBreakdown(false);
+  });
+  info.addEventListener("click", () => showBreakdown(breakdown.hidden));
+  document.addEventListener("pointerdown", event => {
+    if (!info.contains(event.target) && !breakdown.contains(event.target)) showBreakdown(false);
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" || event.key === "Tab") showBreakdown(false);
+  });
+
+  function renderCard(data) {
+    const tokens = Object.entries(data.token_balances);
+    const combined = tokens.length > 1;
+    const total = el("target-balance");
+    total.dataset.unit = combined ? "" : " " + tokens[0][0];
+    total.textContent = combined
+      ? new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(data.target_balance)
+      : format(data.target_balance);
+    info.hidden = !combined;
+    showBreakdown(false);
+    breakdown.replaceChildren();
+    for (const [symbol, amount] of tokens) {
+      const row = document.createElement("div");
+      const label = document.createElement("span");
+      label.textContent = symbol;
+      row.append(label, format(amount));
+      breakdown.append(row);
+    }
+  }
+
   function selectedAmount() { return Number(el("amount").value.replace(",", ".")); }
   function validate() {
     const amount = selectedAmount();
@@ -44,7 +84,7 @@
     try {
       const data = await request("context");
       maximum = Number(data.maximum_amount);
-      el("target-balance").textContent = format(data.target_balance);
+      renderCard(data);
       el("safe-balance").textContent = format(data.safe_balance);
       el("limit").textContent = `Maximum top up: ${format(data.maximum_amount)} USDC`;
       el("presets").replaceChildren();
