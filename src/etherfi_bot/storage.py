@@ -7,13 +7,22 @@ from typing import Any
 from etherfi_bot.domain import BotConfig, UserState
 
 
+def _unique_config_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate configuration key: {key!r}")
+        result[key] = value
+    return result
+
+
 class JsonConfigRepository:
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
 
     def load(self) -> BotConfig:
         with self._path.open("r", encoding="utf-8") as file:
-            payload: dict[str, Any] = json.load(file)
+            payload = json.load(file, object_pairs_hook=_unique_config_keys)
         return BotConfig.from_dict(payload)
 
 

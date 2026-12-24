@@ -537,6 +537,19 @@ async def test_new_dispatcher_restart_processes_multiple_due_users(tmp_path) -> 
     ]
 
 
+@pytest.mark.parametrize("symbol", ["USDC", "USDT0"])
+def test_config_rejects_repeated_token_keys(tmp_path, symbol) -> None:
+    user = make_user(additional_tokens=(("USDT0", "0x" + "ab" * 20),))
+    path = write_config(tmp_path / "config.json", [user])
+    # Insert the duplicate in raw JSON because a dict would discard it.
+    key = json.dumps(symbol)
+    address = "0x" + "cd" * 20
+    path.write_text(path.read_text().replace(key, f'{key}: "{address}", {key}', 1))
+
+    with pytest.raises(ValueError, match=f"Duplicate configuration key: '{symbol}'"):
+        JsonConfigRepository(path).load()
+
+
 def test_duplicate_token_addresses_are_case_insensitive(tmp_path) -> None:
     user = make_user(
         main_token_address="0x" + "ab" * 20,
