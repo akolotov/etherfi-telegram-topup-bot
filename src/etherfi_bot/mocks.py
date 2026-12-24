@@ -216,10 +216,10 @@ class MockBalanceProvider:
         token_address = balance_token_address or _default_balance_token_address()
         self.balances[(target_account, token_address)] = Decimal(str(balance))
 
-    async def get_balance(self, user: UserConfig) -> Decimal:
-        balance_key = (user.target_account, user.balance_token_address)
+    async def get_balance(self, account_address: str, token_address: str) -> Decimal:
+        balance_key = (account_address, token_address)
         self.reads.append(balance_key)
-        if user.target_account in self.fail_accounts or balance_key in self.fail_balances:
+        if account_address in self.fail_accounts or balance_key in self.fail_balances:
             raise BalanceReadError("Could not read balance")
         return self.balances.get(balance_key, Decimal("0"))
 

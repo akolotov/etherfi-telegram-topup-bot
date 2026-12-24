@@ -104,6 +104,10 @@ def create_mini_app(
             if value is None:
                 raise ManualTopUpError("Manual top-up is not available")
             return _json({
+                "token_balances": {
+                    symbol: _format_decimal(amount)
+                    for symbol, amount in value.token_balances.items()
+                },
                 "target_balance": _format_decimal(value.target_balance),
                 "safe_balance": _format_decimal(value.safe_balance),
                 "maximum_amount": _format_decimal(value.maximum_amount),

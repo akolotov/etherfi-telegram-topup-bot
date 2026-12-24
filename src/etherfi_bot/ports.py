@@ -61,7 +61,7 @@ class TelegramGateway(Protocol):
 
 
 class BalanceProvider(Protocol):
-    async def get_balance(self, user: UserConfig) -> Decimal:
+    async def get_balance(self, account_address: str, token_address: str) -> Decimal:
         """Read the configured token balance for the target account in Optimism."""
 
 

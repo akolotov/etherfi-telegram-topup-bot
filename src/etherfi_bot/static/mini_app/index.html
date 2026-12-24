@@ -12,7 +12,16 @@
   <main>
     <header><span class="mark">e</span><h1>Top Up</h1><p>Add USDC to your card balance</p></header>
     <section class="balances" aria-label="Current balances">
-      <article><span>Card balance</span><strong id="target-balance">—</strong><small>Optimism</small></article>
+      <article class="card">
+        <span>Card balance</span>
+        <div class="card-total">
+          <strong id="target-balance">—</strong>
+          <button id="balance-info" type="button" aria-label="Balance by token"
+                  aria-expanded="false" aria-controls="breakdown" hidden>ⓘ</button>
+        </div>
+        <div id="breakdown" role="tooltip" hidden></div>
+        <small>Optimism</small>
+      </article>
       <article><span>Available on Safe</span><strong id="safe-balance">—</strong><small>Arbitrum · aUSDC</small></article>
     </section>
     <section id="form" hidden>

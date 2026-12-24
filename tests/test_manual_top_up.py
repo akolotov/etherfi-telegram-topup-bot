@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 
@@ -398,3 +399,15 @@ async def test_refresh_serializes_with_background_tick(harness_factory):
     result = await tick
     assert result.state is BotState.MONITORING
     assert result.pending_safe_tx_id is None
+
+
+def test_card_total_includes_each_configured_token(harness_factory) -> None:
+    other = "0x" + "ab" * 20
+    user = replace(configured_user(), additional_tokens=(("USDT0", other),))
+    harness = harness_factory(user)
+    harness.fsm.start(user)
+    harness.balances.set_balance(user.target_account, "1.530575")
+    harness.balances.set_balance(user.target_account, "80.765775", other)
+    context = harness.fsm.manual_top_up_context(user)
+    assert context.target_balance == Decimal("82.296350")
+    assert context.token_balances == {"USDC": Decimal("1.530575"), "USDT0": Decimal("80.765775")}

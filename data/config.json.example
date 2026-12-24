@@ -4,7 +4,14 @@
       {
         "telegram_user_id": 1001,
         "target_account": "0x1111111111111111111111111111111111111111",
-        "balance_token_address": "0x0000000000000000000000000000000000000001",
+        "tokens": {
+          "main": {
+            "USDC": "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85"
+          },
+          "additional": {
+            "USDT0": "0x01bFF41798a0BcF287b996046Ca68b395DbC1071"
+          }
+        },
         "balance_threshold": "0.25",
         "target_max_balance": "1.0",
         "balance_check_interval_seconds": 60,
@@ -20,7 +27,12 @@
       {
         "telegram_user_id": 1002,
         "target_account": "0x2222222222222222222222222222222222222222",
-        "balance_token_address": "0x0000000000000000000000000000000000000001",
+        "tokens": {
+          "main": {
+            "USDC": "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85"
+          },
+          "additional": {}
+        },
         "balance_threshold": "0.5",
         "target_max_balance": "2.0",
         "balance_check_interval_seconds": 120,
